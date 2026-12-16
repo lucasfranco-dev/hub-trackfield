@@ -5,7 +5,9 @@
 // código, cor e preços. Soma: cada código bipado entra numa lista e o total soma sozinho; dá
 // para mudar a quantidade, remover (com desfazer) e limpar. "Anotar venda" guarda os itens da
 // soma com os dados do cliente; a venda fica em Pendentes até ser marcada como lançada.
-// A soma e as vendas ficam só neste aparelho (localStorage): nada do cliente vai para o servidor.
+// As vendas ficam na nuvem (planilha de vendas do Apps Script, protegida pela senha da loja) e
+// aparecem em todos os celulares. Cada mudança é guardada antes no aparelho, numa fila, e sobe
+// quando houver internet: fechar o site ou ficar sem sinal não perde venda.
 // Os produtos vêm do site tf.com.br pela API do Hub (buscarProduto, em src/Code.gs).
 (function () {
   'use strict';
@@ -19,7 +21,11 @@
   var IMAGENS = 'https://trackfield.vtexassets.com/';
   var CHAVE_SOMA = 'hub-soma-v1';
   var CHAVE_MODO = 'hub-lupa-modo';
-  var CHAVE_VENDAS = 'hub-vendas-v1';
+  var CHAVE_VENDAS_ANTIGA = 'hub-vendas-v1';   // vendas da versão que guardava só no aparelho
+  var CHAVE_NUVEM = 'hub-vendas-nuvem-v1';     // última lista vinda da nuvem
+  var CHAVE_FILA = 'hub-vendas-fila-v1';       // mudanças ainda não enviadas
+  var CHAVE_SENHA = 'hub-senha-loja';
+  var ATUALIZAR_A_CADA = 20000;                // ms entre atualizações com a lupa aberta
   // Em celular e tablet, focar o campo abre o teclado e atrapalha quem só quer bipar.
   var TOQUE = window.matchMedia('(hover: none), (pointer: coarse)').matches;
   var EAN = /^\d{8,14}$/;
@@ -35,9 +41,12 @@
   var limpar = $('limparSoma');
   var abaPendentes = $('modoPendentes'), contagemPendentes = $('pendentesQtd');
   var painelPendentes = $('painelPendentes'), listaPendentes = $('listaPendentes'), pendentesVazia = $('pendentesVazia');
+  var formSenha = $('formSenha'), campoSenha = $('senhaLoja'), nuvemStatus = $('nuvemStatus');
+  var blocoLancadas = $('lancadas'), listaLancadas = $('listaLancadas'), contagemLancadas = $('lancadasQtd');
   var painelVenda = $('painelVenda'), vendaItens = $('vendaItens'), vendaTotal = $('vendaTotal'), camposNovo = $('camposNovo');
   var ABAS = { consulta: abaConsulta, soma: abaSoma, pendentes: abaPendentes };
   var dataHora = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  var hora = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
   var reais = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
   var modo = 'consulta';
@@ -45,9 +54,12 @@
   var soma = lerSoma();
   var buscandoEan = {};
   var removido = null;  // último item removido, para desfazer
-  var vendas = lerLista(CHAVE_VENDAS);
   var anotando = false;  // formulário "Anotar venda" aberto por cima da soma
-  var lancada = null;    // última venda marcada como lançada, para desfazer
+  var nuvem = lerNuvem();
+  var fila = lerLista(CHAVE_FILA);
+  var senha = lerTexto(CHAVE_SENHA);
+  var sinc = { rodando: null, deNovo: false, emVoo: null, erro: '', semRede: false };
+  var desenhado = '';    // lista de vendas na tela, para não redesenhar à toa
   var leitor = { ativo: false, abrindo: false, stream: null, detector: null, ultimo: '', visto: 0, audio: null };
 
   // ------------------------------------------------------------ utilidades
@@ -265,6 +277,18 @@
 
   function lerSoma() { return lerLista(CHAVE_SOMA); }
 
+  function lerTexto(chave) {
+    try { return localStorage.getItem(chave) || ''; } catch (e) { return ''; }
+  }
+
+  function guardar(chave, valor) {
+    try {
+      if (valor == null) localStorage.removeItem(chave);
+      else localStorage.setItem(chave, typeof valor === 'string' ? valor : JSON.stringify(valor));
+      return true;
+    } catch (e) { return false; }
+  }
+
   function guardarSoma() {
     try { localStorage.setItem(CHAVE_SOMA, JSON.stringify(soma)); } catch (e) { /* sem armazenamento */ }
   }
@@ -431,8 +455,8 @@
   }
 
   // ------------------------------------------------------------ anotar venda
-  // O vendedor anota a venda no celular para lançar depois no computador da loja. Os dados do
-  // cliente ficam só neste aparelho e são apagados quando a venda é marcada como lançada.
+  // O vendedor anota a venda no celular para lançar depois no computador da loja. A venda vai
+  // para a fila deste aparelho e dali para a nuvem, onde todos os celulares da loja a veem.
 
   function digitos(v) { return String(v || '').replace(/\D/g, ''); }
 
@@ -557,7 +581,7 @@
       cliente.numero = $('vendaNumero').value.trim();
       cliente.complemento = $('vendaComplemento').value.trim();
     }
-    vendas.unshift({
+    var venda = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       criada: new Date().toISOString(),
       cliente: cliente,
@@ -568,31 +592,198 @@
         };
       }),
       total: soma.reduce(function (t, i) { return t + i.preco * i.qtd; }, 0)
-    });
-    var guardou = guardarVendas();
+    };
+    var guardou = enfileirar({ tipo: 'salvar', venda: venda });
     soma = [];
     removido = null;
     guardarSoma();
     painelVenda.reset();
     Object.keys(CAMPOS).forEach(function (id) { erroDoCampo(id, ''); });
     definirModo('pendentes');
-    avisar(guardou ? 'Venda anotada. Ela fica aqui até você marcar como lançada.'
-      : 'Venda anotada, mas este navegador não está guardando dados (aba anônima?): ela some se a página fechar.', !guardou);
+    if (!guardou) {
+      avisar('Venda anotada, mas este navegador não está guardando dados (aba anônima?). Não feche a página até ela ir para a nuvem.', true);
+    } else {
+      avisar(senha ? 'Venda anotada. Enviando para a nuvem…' : 'Venda anotada neste celular. Digite a senha da loja para enviar para a nuvem.');
+    }
   }
 
-  function guardarVendas() {
-    try { localStorage.setItem(CHAVE_VENDAS, JSON.stringify(vendas)); return true; } catch (e) { return false; }
+  // ------------------------------------------------------------ nuvem
+  // A lista de vendas = a última lista vinda da nuvem + as mudanças da fila, ainda não enviadas.
+  // Cada mudança entra na fila (guardada no aparelho) antes de ir para o servidor.
+
+  function lerNuvem() {
+    try {
+      var n = JSON.parse(localStorage.getItem(CHAVE_NUVEM));
+      if (n && Array.isArray(n.vendas)) return n;
+    } catch (e) { /* sem armazenamento */ }
+    return { vendas: [], atualizado: '' };
   }
 
-  // ------------------------------------------------------------ vendas pendentes
+  // Vendas anotadas na versão antiga, que guardava só no aparelho, vão para a fila da nuvem.
+  function migrarVendasAntigas() {
+    var antigas = lerLista(CHAVE_VENDAS_ANTIGA);
+    if (!antigas.length) return;
+    antigas.reverse().forEach(function (venda) {
+      if (venda && venda.id) fila.push({ tipo: 'salvar', venda: venda });
+    });
+    if (guardar(CHAVE_FILA, fila)) guardar(CHAVE_VENDAS_ANTIGA, null);
+  }
+
+  function idDe(op) { return op.venda ? op.venda.id : op.id; }
+
+  function vendasAtuais() {
+    var lista = nuvem.vendas.map(function (v) { return Object.assign({}, v); });
+    fila.forEach(function (op) {
+      var v = lista.filter(function (x) { return x.id === idDe(op); })[0];
+      if (op.tipo === 'salvar') {
+        if (!v) {
+          v = Object.assign({}, op.venda, { status: 'pendente', lancadaEm: '' });
+          lista.push(v);
+        }
+      } else if (v) {
+        v.status = op.lancada ? 'lancada' : 'pendente';
+        v.lancadaEm = op.lancada ? op.quando : '';
+      }
+      if (v) { v.naFila = true; v.erroNuvem = op.erro || v.erroNuvem || ''; }
+    });
+    return lista.sort(function (a, b) { return a.criada < b.criada ? 1 : -1; });
+  }
+
+  // Guarda a mudança no aparelho e tenta enviar. Devolve false se o aparelho não guardou.
+  function enfileirar(op) {
+    if (op.tipo === 'marcar') {
+      // Marcar e desmarcar a mesma venda antes de enviar: vale só a última.
+      fila = fila.filter(function (o) { return o === sinc.emVoo || o.tipo !== 'marcar' || o.id !== op.id; });
+    }
+    fila.push(op);
+    var guardou = guardar(CHAVE_FILA, fila);
+    desenharPendentes();
+    sincronizar();
+    return guardou;
+  }
+
+  // Envia a fila, uma mudança por vez, e depois busca a lista da nuvem. Sem internet, para e
+  // tenta de novo mais tarde; uma mudança recusada pelo servidor fica na fila com o erro.
+  function sincronizar() {
+    if (sinc.rodando) { sinc.deNovo = true; return sinc.rodando; }
+    if (!senha) { desenharNuvem(); return Promise.resolve(); }
+    sinc.rodando = enviarFila(fila.slice()).then(function () {
+      return HUB.enviar('vendas', { senha: senha });
+    }).then(function (r) {
+      nuvem = { vendas: r.vendas || [], atualizado: new Date().toISOString() };
+      guardar(CHAVE_NUVEM, nuvem);
+      sinc.erro = '';
+      sinc.semRede = false;
+    }).catch(function (e) {
+      if (e.codigo === 'senha' || e.codigo === 'sem-senha') return esquecerSenha(e.message);
+      sinc.erro = e.message;
+      sinc.semRede = !!e.semRede;
+    }).then(function () {
+      sinc.rodando = null;
+      desenharPendentes();
+      if (sinc.deNovo) { sinc.deNovo = false; sincronizar(); }
+    });
+    desenharNuvem();
+    return sinc.rodando;
+  }
+
+  function enviarFila(pendentes) {
+    var op = pendentes.shift();
+    if (!op) return Promise.resolve();
+    if (fila.indexOf(op) < 0) return enviarFila(pendentes);  // trocada por outra enquanto esperava
+    sinc.emVoo = op;
+    var pedido = op.tipo === 'salvar'
+      ? HUB.enviar('salvarVenda', { senha: senha, venda: op.venda })
+      : HUB.enviar('marcarVenda', { senha: senha, id: op.id, lancada: op.lancada });
+    return pedido.then(function () {
+      fila = fila.filter(function (o) { return o !== op; });
+      guardar(CHAVE_FILA, fila);
+    }, function (e) {
+      if (e.semRede || e.codigo === 'senha' || e.codigo === 'sem-senha') throw e;
+      op.erro = e.message;  // recusada: fica guardada e é tentada de novo depois
+      guardar(CHAVE_FILA, fila);
+    }).then(function () {
+      sinc.emVoo = null;
+      return enviarFila(pendentes);
+    }, function (e) {
+      sinc.emVoo = null;
+      throw e;
+    });
+  }
+
+  // Senha errada ou trocada: sai da nuvem e apaga deste aparelho as vendas que vieram de lá.
+  // O que ainda está na fila (anotado aqui) fica guardado até a senha certa.
+  function esquecerSenha(mensagem) {
+    senha = '';
+    guardar(CHAVE_SENHA, null);
+    nuvem = { vendas: [], atualizado: '' };
+    guardar(CHAVE_NUVEM, null);
+    sinc.erro = mensagem;
+    sinc.semRede = false;
+  }
+
+  function entrar() {
+    var digitada = campoSenha.value.trim();
+    if (!digitada) { campoSenha.focus(); return; }
+    senha = digitada;
+    guardar(CHAVE_SENHA, senha);
+    campoSenha.value = '';
+    sinc.erro = '';
+    sincronizar().then(function () {
+      if (senha) avisar('Pronto: este celular está ligado às vendas da loja.');
+    });
+  }
+
+  function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+
+  function desenharNuvem() {
+    formSenha.hidden = !!senha;
+    var naFila = fila.length;
+    var texto = '', erro = false;
+    if (!senha) {
+      texto = sinc.erro ? sinc.erro + ' Digite a senha de novo.' : '';
+      erro = !!sinc.erro;
+      if (naFila) texto += (texto ? ' ' : '') + plural(naFila, 'venda guardada', 'vendas guardadas') + ' só neste celular até a senha ser digitada.';
+    } else if (sinc.rodando) {
+      texto = naFila ? 'Enviando para a nuvem…' : 'Atualizando…';
+    } else if (sinc.semRede) {
+      erro = true;
+      texto = 'Sem conexão com a nuvem.' + (naFila ? ' ' + plural(naFila, 'mudança guardada', 'mudanças guardadas') + ' neste celular; sobem sozinhas quando a internet voltar.' : '') +
+        (nuvem.atualizado ? ' Lista de ' + hora.format(new Date(nuvem.atualizado)) + '.' : '');
+    } else if (sinc.erro) {
+      erro = true;
+      texto = sinc.erro;
+    } else if (fila.some(function (o) { return o.erro; })) {
+      erro = true;
+      texto = 'Uma mudança não foi aceita pela nuvem e continua guardada neste celular.';
+    } else if (nuvem.atualizado) {
+      texto = '✓ Na nuvem · atualizado às ' + hora.format(new Date(nuvem.atualizado));
+    }
+    nuvemStatus.textContent = texto;
+    nuvemStatus.classList.toggle('erro', erro);
+  }
+
+  // ------------------------------------------------------------ vendas pendentes e lançadas
 
   function desenharPendentes() {
-    contagemPendentes.textContent = vendas.length;
-    contagemPendentes.hidden = !vendas.length;
+    var todas = vendasAtuais();
+    var pendentes = todas.filter(function (v) { return v.status !== 'lancada'; });
+    var lancadas = todas.filter(function (v) { return v.status === 'lancada'; })
+      .sort(function (a, b) { return a.lancadaEm < b.lancadaEm ? 1 : -1; });
+    contagemPendentes.textContent = pendentes.length;
+    contagemPendentes.hidden = !pendentes.length;
     if (modo !== 'pendentes') return;
+    desenharNuvem();
+    var assinatura = JSON.stringify(todas);
+    if (assinatura === desenhado) return;  // nada mudou: não mexe na tela (nem na rolagem)
+    desenhado = assinatura;
     listaPendentes.textContent = '';
-    pendentesVazia.hidden = vendas.length > 0;
-    vendas.forEach(function (venda) { listaPendentes.appendChild(cartaoVenda(venda)); });
+    pendentesVazia.hidden = pendentes.length > 0;
+    pendentes.forEach(function (venda) { listaPendentes.appendChild(cartaoVenda(venda)); });
+    listaLancadas.textContent = '';
+    blocoLancadas.hidden = !lancadas.length;
+    contagemLancadas.textContent = lancadas.length;
+    lancadas.forEach(function (venda) { listaLancadas.appendChild(cartaoVenda(venda)); });
   }
 
   function linhaDado(dl, rotulo, valor) {
@@ -601,14 +792,20 @@
     dl.appendChild(el('dd', null, valor));
   }
 
+  function quandoFoi(iso) { return dataHora.format(new Date(iso)).replace(',', ' às'); }
+
   function cartaoVenda(venda) {
-    var li = el('li', 'venda-pendente');
+    var lancadaJa = venda.status === 'lancada';
+    var li = el('li', 'venda-pendente' + (lancadaJa ? ' lancada' : ''));
     var topo = el('div', 'venda-topo');
-    var quando = el('time', null, dataHora.format(new Date(venda.criada)).replace(',', ' às'));
+    var quando = el('time', null, quandoFoi(venda.criada));
     quando.dateTime = venda.criada;
     topo.appendChild(quando);
     topo.appendChild(el('strong', null, reais.format(venda.total)));
     li.appendChild(topo);
+    if (venda.erroNuvem) li.appendChild(el('p', 'selo-nuvem erro', 'Não foi para a nuvem: ' + venda.erroNuvem));
+    else if (venda.naFila) li.appendChild(el('p', 'selo-nuvem', 'Guardada neste celular, esperando a nuvem'));
+    if (lancadaJa && venda.lancadaEm) li.appendChild(el('p', 'venda-lancada-em', 'Lançada em ' + quandoFoi(venda.lancadaEm)));
 
     var c = venda.cliente;
     li.appendChild(el('p', 'venda-cliente', c.cadastro ? 'Cliente com cadastro' : 'Cliente novo: cadastrar'));
@@ -625,30 +822,20 @@
     venda.itens.forEach(function (item) { itens.appendChild(linhaVenda(item, false)); });
     li.appendChild(itens);
 
-    var b = el('button', 'botao pequeno primario', 'Marcar como lançada');
+    var b = el('button', 'botao pequeno ' + (lancadaJa ? 'secundario' : 'primario'), lancadaJa ? 'Voltar para pendentes' : 'Marcar como lançada');
     b.type = 'button';
-    b.addEventListener('click', function () { marcarLancada(venda); });
+    b.addEventListener('click', function () { marcar(venda.id, !lancadaJa); });
     li.appendChild(b);
     return li;
   }
 
-  function marcarLancada(venda) {
-    var posicao = vendas.indexOf(venda);
-    if (posicao < 0) return;
-    vendas.splice(posicao, 1);
-    lancada = { venda: venda, posicao: posicao };
-    guardarVendas();
-    desenharPendentes();
-    avisar('Venda marcada como lançada e apagada deste aparelho.', false, { rotulo: 'Desfazer', fazer: desfazerLancada });
-  }
-
-  function desfazerLancada() {
-    if (!lancada) return;
-    vendas.splice(Math.min(lancada.posicao, vendas.length), 0, lancada.venda);
-    lancada = null;
-    guardarVendas();
-    desenharPendentes();
-    avisar('Venda de volta nas pendentes.');
+  function marcar(id, lancar) {
+    enfileirar({ tipo: 'marcar', id: id, lancada: lancar, quando: new Date().toISOString() });
+    if (lancar) {
+      avisar('Venda marcada como lançada.', false, { rotulo: 'Desfazer', fazer: function () { marcar(id, false); } });
+    } else {
+      avisar('Venda de volta nas pendentes.');
+    }
   }
 
   // ------------------------------------------------------------ leitor ao vivo
@@ -771,11 +958,20 @@
 
   // ------------------------------------------------------------ eventos
 
-  $('abrirConsulta').addEventListener('click', abrir);
+  $('abrirConsulta').addEventListener('click', function () { abrir(); sincronizar(); });
   $('fecharLupa').addEventListener('click', function () { dialogo.close(); });
   dialogo.addEventListener('click', function (e) { if (e.target === dialogo) dialogo.close(); });
   dialogo.addEventListener('close', desligarCamera);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) desligarCamera(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) desligarCamera();
+    else if (dialogo.open || fila.length) sincronizar();
+  });
+  window.addEventListener('online', sincronizar);
+  formSenha.addEventListener('submit', function (e) { e.preventDefault(); entrar(); });
+  // Com a lupa aberta, a lista se atualiza sozinha; com algo na fila, tenta enviar mesmo fechada.
+  setInterval(function () {
+    if (!document.hidden && (dialogo.open || fila.length)) sincronizar();
+  }, ATUALIZAR_A_CADA);
   var ORDEM = ['consulta', 'soma', 'pendentes'];
   ORDEM.forEach(function (m) {
     ABAS[m].addEventListener('click', function () {
@@ -825,5 +1021,7 @@
 
   var salvo = null;
   try { salvo = localStorage.getItem(CHAVE_MODO); } catch (e) { /* sem armazenamento */ }
+  migrarVendasAntigas();
   definirModo(salvo === 'soma' ? 'soma' : 'consulta');
+  sincronizar();
 })();

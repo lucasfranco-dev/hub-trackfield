@@ -151,8 +151,21 @@
       </form>
 
       <div class="painel-lupa" id="painelPendentes" role="tabpanel" aria-labelledby="modoPendentes" hidden>
+        <form class="senha-loja" id="formSenha" hidden>
+          <p>As vendas anotadas ficam guardadas na nuvem e aparecem em todos os celulares da loja. Digite a senha da loja uma vez neste aparelho.</p>
+          <div class="senha-linha">
+            <label class="sr-only" for="senhaLoja">Senha da loja</label>
+            <input id="senhaLoja" type="password" autocomplete="current-password" placeholder="Senha da loja" enterkeyhint="go">
+            <button class="botao primario" type="submit">Entrar</button>
+          </div>
+        </form>
+        <p class="nuvem-status" id="nuvemStatus" role="status" aria-live="polite"></p>
         <p class="soma-vazia" id="pendentesVazia">Nenhuma venda para lançar. Na aba Soma, some os produtos e toque em "Anotar venda".</p>
         <ul class="lista-pendentes" id="listaPendentes" aria-label="Vendas para lançar"></ul>
+        <details class="lancadas" id="lancadas" hidden>
+          <summary>Lançadas nos últimos 3 dias (<span id="lancadasQtd">0</span>)</summary>
+          <ul class="lista-pendentes" id="listaLancadas" aria-label="Vendas lançadas recentemente"></ul>
+        </details>
       </div>
     </div>
   </dialog>

@@ -2,7 +2,8 @@
  * Hub da equipe Track&Field: servidor de dados do site (https://lucasfranco-dev.github.io/hub-trackfield/).
  *
  * Responde em JSON com os links da aba "Links" desta planilha e com a consulta de produtos no
- * site da TF. Sem ?acao, mostra a página que leva ao endereço novo do Hub.
+ * site da TF (GET), e guarda as vendas anotadas na lupa numa planilha própria, protegidas pela
+ * senha da loja (POST). Sem ?acao, mostra a página que leva ao endereço novo do Hub.
  * Publicar em: Implantar > Nova implantação > App da Web
  *   Executar como: Eu  |  Quem pode acessar: Qualquer pessoa
  */
@@ -48,6 +49,10 @@ function responderJson_(acao, parametros) {
   } catch (erro) {
     resposta = { erro: erro.message };
   }
+  return json_(resposta);
+}
+
+function json_(resposta) {
   return ContentService.createTextOutput(JSON.stringify(resposta)).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -224,4 +229,210 @@ function tituloCor_(cor) {
 function autorizarConsulta() {
   const r = buscarProduto('7909563108891');
   Logger.log('Consulta autorizada: ' + (r.produtos[0] ? r.produtos[0].nome : 'sem resultado'));
+}
+
+
+// ---------------------------------------------------------------- vendas anotadas
+//
+// As vendas anotadas na lupa ficam na planilha "Hub Track&Field: vendas anotadas", criada
+// pelo próprio script no Drive da conta dona e só dela. Como o site é público, toda ação de
+// vendas exige a senha da loja (propriedade SENHA_LOJA do script) e chega por POST, com os
+// dados no corpo: CPF, nome e endereço nunca vão na URL. Nada disso vai para logs.
+
+const ABA_VENDAS = 'Vendas';
+const NOME_PLANILHA_VENDAS = 'Hub Track&Field: vendas anotadas';
+const PROP_SENHA = 'SENHA_LOJA';
+const PROP_PLANILHA_VENDAS = 'ID_PLANILHA_VENDAS';
+// Vendas lançadas há menos que isso voltam na lista, para dar para desfazer em qualquer celular.
+const DIAS_LANCADAS = 3;
+const STATUS_PENDENTE = 'Pendente';
+const STATUS_LANCADA = 'Lançada';
+const CABECALHO_VENDAS = ['ID', 'Anotada em', 'Status', 'Lançada em', 'Cliente', 'CPF', 'Nome', 'Telefone',
+  'CEP', 'Número', 'Complemento', 'Itens', 'Total', 'Dados'];
+const V = { id: 0, criada: 1, status: 2, lancada: 3, dados: 13 };
+
+/**
+ * Ações de vendas, chamadas pelo site com POST (corpo em texto, JSON):
+ *   { acao: 'vendas', senha }                        -> { vendas: [...] } pendentes e lançadas recentes
+ *   { acao: 'salvarVenda', senha, venda }            -> { venda }  (mesmo id de novo não duplica)
+ *   { acao: 'marcarVenda', senha, id, lancada }      -> { venda }  (lancada=false volta para pendentes)
+ * Erros voltam como { erro, codigo }; codigo 'senha' ou 'sem-senha' quando a senha não confere.
+ */
+function doPost(e) {
+  let resposta;
+  try {
+    let pedido;
+    try { pedido = JSON.parse((e && e.postData && e.postData.contents) || ''); } catch (x) { pedido = null; }
+    if (!pedido || typeof pedido !== 'object') throw new Error('Pedido inválido.');
+    conferirSenha_(pedido.senha);
+    if (pedido.acao === 'vendas') resposta = { vendas: listarVendas_() };
+    else if (pedido.acao === 'salvarVenda') resposta = { venda: salvarVenda_(pedido.venda) };
+    else if (pedido.acao === 'marcarVenda') resposta = { venda: marcarVenda_(pedido.id, pedido.lancada === true) };
+    else throw new Error('Ação desconhecida.');
+  } catch (erro) {
+    resposta = { erro: erro.message, codigo: erro.codigo || '' };
+  }
+  return json_(resposta);
+}
+
+function falha_(mensagem, codigo) {
+  const erro = new Error(mensagem);
+  erro.codigo = codigo;
+  return erro;
+}
+
+function conferirSenha_(senha) {
+  const certa = PropertiesService.getScriptProperties().getProperty(PROP_SENHA);
+  if (!certa) throw falha_('A senha da loja ainda não foi criada no Apps Script (propriedade SENHA_LOJA).', 'sem-senha');
+  if (String(senha || '').trim() !== certa.trim()) {
+    Utilities.sleep(1200);  // atrasa quem tenta adivinhar
+    throw falha_('Senha da loja errada.', 'senha');
+  }
+}
+
+/** Aba "Vendas" da planilha de vendas. Cria a planilha na primeira venda. */
+function abaVendas_() {
+  const props = PropertiesService.getScriptProperties();
+  let id = props.getProperty(PROP_PLANILHA_VENDAS);
+  if (!id) {
+    const trava = LockService.getScriptLock();
+    trava.waitLock(20000);
+    try {
+      id = props.getProperty(PROP_PLANILHA_VENDAS);
+      if (!id) {
+        const nova = SpreadsheetApp.create(NOME_PLANILHA_VENDAS);
+        const aba = nova.getSheets()[0];
+        aba.setName(ABA_VENDAS);
+        aba.getRange(1, 1, 1, CABECALHO_VENDAS.length).setValues([CABECALHO_VENDAS]).setFontWeight('bold');
+        aba.setFrozenRows(1);
+        aba.hideColumns(V.dados + 1);
+        id = nova.getId();
+        props.setProperty(PROP_PLANILHA_VENDAS, id);
+      }
+    } finally {
+      trava.releaseLock();
+    }
+  }
+  const aba = SpreadsheetApp.openById(id).getSheetByName(ABA_VENDAS);
+  if (!aba) throw new Error('A planilha de vendas perdeu a aba "' + ABA_VENDAS + '".');
+  return aba;
+}
+
+function listarVendas_() {
+  const aba = abaVendas_();
+  const n = aba.getLastRow() - 1;
+  if (n < 1) return [];
+  const limite = Date.now() - DIAS_LANCADAS * 24 * 3600 * 1000;
+  return aba.getRange(2, 1, n, CABECALHO_VENDAS.length).getValues()
+    .map(vendaDaLinha_)
+    .filter((v) => v && (v.status === 'pendente' || (v.lancadaEm && Date.parse(v.lancadaEm) >= limite)))
+    .sort((a, b) => (a.criada < b.criada ? 1 : -1));
+}
+
+// A coluna Status manda: dá para lançar ou voltar uma venda direto na planilha também.
+function vendaDaLinha_(linha) {
+  let venda;
+  try { venda = JSON.parse(linha[V.dados]); } catch (e) { return null; }
+  if (!venda || !venda.id) return null;
+  const lancada = String(linha[V.status]).trim().toLowerCase().indexOf('lan') === 0;
+  venda.status = lancada ? 'lancada' : 'pendente';
+  const quando = linha[V.lancada];
+  // Lançada à mão na planilha, sem data em "Lançada em": não volta na lista de lançadas recentes.
+  venda.lancadaEm = lancada && quando instanceof Date ? quando.toISOString() : '';
+  return venda;
+}
+
+function linhaDaVenda_(venda) {
+  const c = venda.cliente;
+  const itens = venda.itens.map((i) =>
+    i.qtd + '× ' + [i.modelo || i.referencia, [i.corCodigo, i.corNome].filter(Boolean).join(' '),
+      i.tamanho ? 'Tam. ' + i.tamanho : ''].filter(Boolean).join(' · ') + ' (' + i.nome + ')').join('\n');
+  const linha = [venda.id, new Date(venda.criada), STATUS_PENDENTE, '', c.cadastro ? 'Com cadastro' : 'Novo: cadastrar',
+    c.cpf, c.nome, c.telefone, c.cep, c.numero, c.complemento, itens, venda.total, JSON.stringify(venda)];
+  return linha.map(celula_);
+}
+
+// Texto que começa com = + - @ viraria fórmula na planilha.
+function celula_(valor) {
+  return typeof valor === 'string' && /^[=+\-@]/.test(valor) ? "'" + valor : valor;
+}
+
+function linhaDoId_(aba, id) {
+  const n = aba.getLastRow() - 1;
+  if (n < 1) return 0;
+  const ids = aba.getRange(2, 1, n, 1).getValues();
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === id) return i + 2;
+  return 0;
+}
+
+function salvarVenda_(bruta) {
+  const venda = limparVenda_(bruta);
+  const aba = abaVendas_();
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const existente = linhaDoId_(aba, venda.id);
+    if (existente) {
+      // Reenvio da mesma venda (o celular não recebeu a resposta): não duplica nem muda o status.
+      return vendaDaLinha_(aba.getRange(existente, 1, 1, CABECALHO_VENDAS.length).getValues()[0]);
+    }
+    aba.appendRow(linhaDaVenda_(venda));
+  } finally {
+    trava.releaseLock();
+  }
+  venda.status = 'pendente';
+  venda.lancadaEm = '';
+  return venda;
+}
+
+function marcarVenda_(id, lancada) {
+  id = String(id || '');
+  const aba = abaVendas_();
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const linha = linhaDoId_(aba, id);
+    if (!linha) throw falha_('Essa venda não está na planilha.', 'sem-venda');
+    aba.getRange(linha, V.status + 1, 1, 2).setValues([[lancada ? STATUS_LANCADA : STATUS_PENDENTE, lancada ? new Date() : '']]);
+    return vendaDaLinha_(aba.getRange(linha, 1, 1, CABECALHO_VENDAS.length).getValues()[0]);
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+/** Confere e limita o que o celular mandou: só os campos conhecidos, em tamanhos razoáveis. */
+function limparVenda_(v) {
+  if (!v || typeof v !== 'object') throw new Error('Venda inválida.');
+  const txt = (x, max) => texto_(x).replace(/\s+/g, ' ').slice(0, max || 120);
+  const num = (x) => Math.round((Number(x) || 0) * 100) / 100;
+  const id = txt(v.id, 40);
+  if (!/^[a-z0-9-]{6,40}$/.test(id)) throw new Error('Venda sem identificação.');
+  const criada = Date.parse(v.criada);
+  if (!criada) throw new Error('Venda sem data.');
+  const c = v.cliente || {};
+  const cpf = txt(c.cpf, 20);
+  if (texto_(cpf).replace(/\D/g, '').length !== 11) throw new Error('CPF inválido na venda.');
+  const itens = (Array.isArray(v.itens) ? v.itens : []).slice(0, 80).map((i) => ({
+    qtd: Math.max(1, Math.min(999, Math.floor(Number(i.qtd) || 1))),
+    nome: txt(i.nome), modelo: txt(i.modelo, 30), referencia: txt(i.referencia, 30),
+    corCodigo: txt(i.corCodigo, 10), corNome: txt(i.corNome, 40), tamanho: txt(i.tamanho, 10),
+    ean: /^\d{8,14}$/.test(texto_(i.ean)) ? texto_(i.ean) : '', preco: num(i.preco), precoCheio: num(i.precoCheio),
+  }));
+  if (!itens.length) throw new Error('Venda sem itens.');
+  return {
+    id: id,
+    criada: new Date(criada).toISOString(),
+    cliente: {
+      cadastro: c.cadastro === true, cpf: cpf, nome: txt(c.nome), telefone: txt(c.telefone, 20),
+      cep: txt(c.cep, 10), numero: txt(c.numero, 20), complemento: txt(c.complemento, 80),
+    },
+    itens: itens,
+    total: num(itens.reduce((t, i) => t + i.preco * i.qtd, 0)),
+  };
+}
+
+/** Rode no editor para ver o endereço da planilha de vendas (ela é criada na primeira venda). */
+function planilhaDeVendas() {
+  const id = PropertiesService.getScriptProperties().getProperty(PROP_PLANILHA_VENDAS);
+  Logger.log(id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : 'Ainda não há vendas: a planilha é criada na primeira.');
 }

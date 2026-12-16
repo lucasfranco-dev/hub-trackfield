@@ -5,6 +5,9 @@ Todas as mudanças relevantes do Hub ficam registradas aqui, da mais recente par
 ## [Não publicado]
 
 ### Adicionado
+- Vendas na nuvem: as vendas anotadas na lupa vão para a planilha "Hub Track&Field: vendas anotadas" (criada pelo script no Drive da conta dona) e aparecem em todos os celulares da loja, protegidas pela senha da loja (propriedade `SENHA_LOJA` do Apps Script), digitada uma vez em cada celular. Cada mudança fica numa fila no aparelho e sobe sozinha quando houver internet, mesmo depois de fechar o site. A lista se atualiza a cada 20 s com a lupa aberta.
+- "Lançadas nos últimos 3 dias", no fim da aba Pendentes, com "Voltar para pendentes" para desfazer um lançamento marcado por engano, de qualquer celular. Lançar não apaga mais a venda: só muda o status na planilha.
+- `doPost` no Apps Script (`salvarVenda`, `marcarVenda`, `vendas`) e `HUB.enviar` no site: as vendas vão por POST, com os dados no corpo, nunca na URL.
 - Anotar venda: na aba Soma, o botão "Anotar venda" guarda os itens (quantidade, código TF, cor e tamanho) com os dados do cliente (só CPF se já tem cadastro; CPF, nome completo, telefone com DDD, CEP, número e complemento se é novo), com conferência de CPF, telefone e CEP.
 - Aba Pendentes na lupa: lista as vendas anotadas para lançar; "Marcar como lançada" tira da lista (com desfazer) e apaga os dados do aparelho. As vendas ficam só no aparelho, sem ir para o servidor.
 - O endereço antigo do Hub (Apps Script) agora mostra "O Hub mudou de endereço" com o botão para o site novo.
@@ -20,6 +23,7 @@ Todas as mudanças relevantes do Hub ficam registradas aqui, da mais recente par
 - `docs/render-no-pc.md`: o que instalar no PC e o pedido pronto para o Claude local renderizar e publicar.
 
 ### Alterado
+- As vendas anotadas na versão que guardava só no aparelho sobem para a nuvem na primeira vez que o celular entra com a senha da loja.
 - Trocar de aba na lupa não abre mais o teclado no celular: o campo só recebe o foco sozinho no computador.
 - O bipe do leitor toca no instante em que o código é lido, sem esperar a busca do produto; produto não encontrado toca o som de erro.
 - Mídias da vitrine publicadas junto com o site (`midia/`), sem o jsDelivr nem o hash fixo em `MIDIA`.

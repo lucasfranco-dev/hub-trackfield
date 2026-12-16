@@ -22,7 +22,7 @@ Página de links da equipe com o tema da vitrine da loja. A câmera passa pela v
 | `web/hub.js` | Endereço do servidor de dados (Apps Script) e a função que fala com ele. |
 | `scripts/montar-site.sh` | Junta `web/` e `midia/` em `_site/`, o que vai para o GitHub Pages. |
 | `.github/workflows/publicar-site.yml` | Publica o site no GitHub Pages a cada mudança em `web/` ou `midia/` na `main`. |
-| `src/Code.gs` | Servidor de dados: responde em JSON com os links da planilha (`?acao=links`) e a consulta de produtos no site da TF (`?acao=produto&q=...`). |
+| `src/Code.gs` | Servidor de dados: responde em JSON com os links da planilha (`?acao=links`) e a consulta de produtos no site da TF (`?acao=produto&q=...`), e guarda as vendas anotadas na planilha de vendas (POST, com a senha da loja). |
 | `src/Index.html` | Página do endereço antigo do Hub (Apps Script): avisa que o Hub mudou e tem o botão para o endereço novo. |
 | `src/appsscript.json` | Manifesto do Apps Script: fuso horário e acesso do app da Web (qualquer pessoa, sem login). |
 | `package.json` | Dependência do clasp e, em `config.deploymentId`, o ID da implantação do app da Web. |
@@ -88,11 +88,19 @@ Cada resultado mostra a foto, o nome, o código TF, o número e o nome da cor (e
 - mostra os itens com quantidade, código TF, número e nome da cor e tamanho; item que entrou pela busca por nome ou TF pede o tamanho;
 - cliente **já tem cadastro**: só o CPF; **cliente novo**: CPF, nome completo, telefone com DDD, CEP, número e complemento (opcional);
 - confere o CPF (dígitos verificadores), o telefone (10 ou 11 números) e o CEP (8 números) antes de salvar;
-- ao salvar, a soma é zerada e a venda vai para a aba Pendentes.
+- ao salvar, a soma é zerada e a venda vai para a aba Pendentes e para a nuvem.
 
-**Pendentes.** Lista as vendas anotadas neste aparelho, da mais recente para a mais antiga, com data e hora, total, dados do cliente e itens. Depois de lançar no sistema, **Marcar como lançada** tira a venda da lista (com **Desfazer** logo em seguida) e apaga os dados dela do aparelho. A aba mostra quantas vendas estão pendentes.
+**Pendentes.** Lista as vendas da loja que faltam lançar, de todos os celulares, da mais recente para a mais antiga, com data e hora, total, dados do cliente e itens. Depois de lançar no sistema, **Marcar como lançada** tira a venda da lista (com **Desfazer** logo em seguida). As lançadas nos últimos 3 dias ficam em **Lançadas nos últimos 3 dias**, no fim da aba, com **Voltar para pendentes** para quem marcou por engano. A aba mostra quantas vendas estão pendentes, e a lista se atualiza sozinha a cada 20 s com a lupa aberta.
 
-As vendas anotadas ficam só no aparelho em que foram feitas (`localStorage`): os dados do cliente não vão para o servidor nem para a planilha, e não aparecem em outro celular ou no computador. Limpar os dados do navegador apaga as pendentes.
+### Vendas na nuvem
+
+As vendas anotadas ficam na planilha **Hub Track&Field: vendas anotadas**, no Drive da conta dona do script (só ela tem acesso). O próprio script cria a planilha na primeira venda; a função `planilhaDeVendas`, rodada no editor do Apps Script, mostra o endereço dela. Cada venda é uma linha (ID, data, status, cliente, itens legíveis e total) e nada é apagado: lançar só muda o **Status** para "Lançada". Também dá para lançar ou voltar uma venda mudando o Status direto na planilha. A coluna escondida **Dados** guarda a venda completa que a lupa usa; não a edite.
+
+**Senha da loja.** O site é público, então a nuvem de vendas só responde com a senha da loja. Cada celular digita a senha uma vez, na aba Pendentes, e ela fica guardada nele. A senha é a propriedade `SENHA_LOJA` do script: no [projeto no Apps Script](https://script.google.com/d/1g-Re2_3aVLnRRAj_56KY8RO1RIAdNUp-9NhAM2XxMt5NHkWEf-Kkn_2c/edit), **Configurações do projeto (engrenagem) → Propriedades do script → Adicionar propriedade do script**, com o nome `SENHA_LOJA`. Para trocar (ex.: alguém saiu da equipe), mude o valor ali: os celulares com a senha antiga pedem a nova e apagam as vendas da nuvem que tinham guardadas.
+
+**Sem internet não perde venda.** Cada mudança (anotar, lançar, voltar) é guardada antes no celular, numa fila, e enviada em seguida. Sem conexão, o cartão mostra "Guardada neste celular, esperando a nuvem" e a fila sobe sozinha quando a internet voltar, mesmo que o site tenha sido fechado e aberto de novo. Reenviar a mesma venda não duplica (cada venda tem um ID). Sem a senha digitada, as vendas anotadas ficam na fila do aparelho até alguém digitar a senha. Vendas anotadas na versão anterior, que guardava só no aparelho, vão para a nuvem na primeira vez que o celular entra com a senha.
+
+**Como os dados viajam.** As vendas vão por POST, com os dados no corpo e nunca na URL (`HUB.enviar` em `web/hub.js`, `doPost` em `src/Code.gs`). O servidor confere a senha, limpa os campos, recalcula o total e grava com trava, para dois celulares ao mesmo tempo não se atrapalharem. O celular guarda a última lista recebida para mostrar mesmo sem internet.
 
 **Leitor ao vivo.** "Ler código de barras" liga a câmera traseira e lê uns 8 quadros por segundo. O bipe e a vibração saem no instante em que o código é lido, antes da busca do produto; se o produto não for encontrado, toca um som grave de erro. O mesmo código só conta de novo depois de sair da câmera por 1,2 s, para a etiqueta parada na frente não somar várias vezes. Usa o `BarcodeDetector` do navegador ou, onde ele não existe (iPhone), a mesma biblioteca do sistema de contagem de estoque (`barcode-detector@3.2.3`, baseada no ZXing). A câmera continua ligada entre Consulta e Soma e desliga ao fechar a lupa, ao abrir Pendentes ou ao anotar uma venda. No computador, digite o código ou use um leitor de código de barras USB/Bluetooth, que funciona como teclado e termina com Enter.
 
@@ -257,6 +265,7 @@ Opções de `vitrine.py`: `--parada` (0 a 7), `--largura`, `--altura`, `--amostr
 ## Cuidados
 
 - Qualquer pessoa com a URL vê a lista de links. Não coloque senhas nem links com token na planilha.
+- A planilha de vendas tem CPF, telefone e endereço de clientes: não compartilhe. Quem tem a senha da loja vê as vendas pendentes e as lançadas nos últimos 3 dias, e elas ficam guardadas nos celulares que entraram com a senha. Troque a `SENHA_LOJA` quando alguém sair da equipe.
 - Por ser uma conta pessoal, o Google mostra uma faixa no topo da página dizendo que o app foi criado por um usuário. Não dá para remover.
 
 ## Documentação

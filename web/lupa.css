@@ -401,6 +401,40 @@
 .venda-pendente .venda-itens { margin-bottom: 12px; border-top: 1px solid #e7e2da; }
 .venda-pendente .botao { width: 100%; min-height: 44px; }
 
+/* Nuvem: senha da loja, situação do envio e lançadas recentes */
+.senha-loja { margin: 4px 0 14px; padding: 14px 16px; border-radius: 16px; background: rgb(31 39 64 / .05); }
+.senha-loja p { margin: 0 0 10px; font-size: 15px; line-height: 1.45; }
+.senha-linha { display: flex; gap: 8px; }
+.senha-linha input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #d8d2c8;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--noturno);
+  font: 400 17px var(--fonte);
+}
+.senha-linha input:focus { outline: 2px solid var(--noturno); outline-offset: -1px; border-color: transparent; }
+.nuvem-status { min-height: 0; margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: var(--noturno-suave); }
+.nuvem-status:empty { display: none; }
+.nuvem-status.erro { color: #8a3a30; }
+.selo-nuvem { margin: 8px 0 0; padding: 4px 10px; border-radius: 8px; background: #fbf3e2; color: #6d4c12; font-size: 13px; }
+.selo-nuvem.erro { background: #f4e9e7; color: #8a3a30; }
+.venda-lancada-em { margin: 6px 0 0; font-size: 14px; color: var(--noturno-suave); }
+.venda-pendente.lancada { background: #faf8f4; }
+.venda-pendente .botao.secundario { margin-top: 0; }
+.lancadas { margin-top: 8px; }
+.lancadas summary {
+  padding: 12px 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--noturno-suave);
+  cursor: pointer;
+}
+.lancadas summary:focus-visible { outline: 2px solid var(--noturno); outline-offset: 2px; }
+
 @media (max-width: 720px) {
   /* O letreiro centraliza no espaço à direita da lupa. */
   .fachada { padding-left: 72px; padding-right: 16px; }
